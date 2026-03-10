@@ -1,0 +1,25 @@
+server:
+  grpc_port: 50051
+  metrics_port: 9090
+
+backends:
+  - addr: "localhost:50052"
+  - addr: "localhost:50053"
+  - addr: "localhost:50054"
+
+cache:
+  enabled: true
+  max_entries: 10000
+  similarity_threshold: 0.92
+  ttl: "1h"
+  embedding_dim: 384
+  embedding_endpoint: "http://localhost:8080/embed"
+
+breaker:
+  failure_threshold: 5
+  latency_threshold: "500ms"
+  timeout: "30s"
+  half_open_requests: 3
+
+balancer:
+  ewma_alpha: 0.3

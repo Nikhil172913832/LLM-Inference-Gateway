@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package gateway.v1;
+
+option go_package = "github.com/darklord/llm-inference-gateway/proto/gateway/v1;gatewayv1";
+
+service InferenceService {
+  rpc Infer(InferRequest) returns (InferResponse);
+  rpc InferStream(InferRequest) returns (stream InferStreamResponse);
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+message InferRequest {
+  string model = 1;
+  string prompt = 2;
+  int32 max_tokens = 3;
+  float temperature = 4;
+}
+
+message InferResponse {
+  string text = 1;
+  int32 tokens_used = 2;
+  float latency_ms = 3;
+  bool from_cache = 4;
+  string model = 5;
+}
+
+message InferStreamResponse {
+  string token = 1;
+  bool done = 2;
+  int32 tokens_used = 3;
+  float latency_ms = 4;
+}
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  string status = 1;
+  int64 uptime_seconds = 2;
+}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darklord/llm-inference-gateway/internal/backend"
+	"github.com/darklord/llm-inference-gateway/internal/breaker"
 	"github.com/darklord/llm-inference-gateway/internal/cache"
 	"github.com/darklord/llm-inference-gateway/internal/metrics"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
@@ -23,15 +24,17 @@ type Server struct {
 	balancer  BackendPicker
 	pool      *backend.Pool
 	cache     *cache.SemanticCache
+	breakers  *breaker.Manager
 	startTime time.Time
 	logger    *slog.Logger
 }
 
-func NewServer(balancer BackendPicker, pool *backend.Pool, sc *cache.SemanticCache, logger *slog.Logger) *Server {
+func NewServer(balancer BackendPicker, pool *backend.Pool, sc *cache.SemanticCache, bm *breaker.Manager, logger *slog.Logger) *Server {
 	return &Server{
 		balancer:  balancer,
 		pool:      pool,
 		cache:     sc,
+		breakers:  bm,
 		startTime: time.Now(),
 		logger:    logger,
 	}
@@ -70,11 +73,26 @@ func (s *Server) Infer(ctx context.Context, req *pb.InferRequest) (*pb.InferResp
 		return nil, status.Error(codes.Internal, "backend connection failed")
 	}
 
-	resp, err := client.Infer(ctx, req)
-	if err != nil {
-		s.logger.Error("backend inference failed", "addr", addr, "error", err)
-		metrics.RequestsTotal.WithLabelValues("error").Inc()
-		return nil, status.Error(codes.Internal, "inference failed")
+	// forward through circuit breaker
+	var resp *pb.InferResponse
+	if s.breakers != nil {
+		result, cbErr := s.breakers.Execute(addr, func() (any, error) {
+			return client.Infer(ctx, req)
+		})
+		if cbErr != nil {
+			s.logger.Error("request failed (circuit breaker)", "addr", addr, "error", cbErr)
+			metrics.RequestsTotal.WithLabelValues("error").Inc()
+			metrics.RequestDuration.WithLabelValues(addr, "error").Observe(time.Since(start).Seconds())
+			return nil, status.Error(codes.Internal, "inference failed")
+		}
+		resp = result.(*pb.InferResponse)
+	} else {
+		resp, err = client.Infer(ctx, req)
+		if err != nil {
+			s.logger.Error("backend inference failed", "addr", addr, "error", err)
+			metrics.RequestsTotal.WithLabelValues("error").Inc()
+			return nil, status.Error(codes.Internal, "inference failed")
+		}
 	}
 
 	latency := time.Since(start)

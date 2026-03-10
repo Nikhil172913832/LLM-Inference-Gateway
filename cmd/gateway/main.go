@@ -12,9 +12,11 @@ import (
 
 	"github.com/darklord/llm-inference-gateway/internal/backend"
 	"github.com/darklord/llm-inference-gateway/internal/balancer"
+	"github.com/darklord/llm-inference-gateway/internal/breaker"
 	"github.com/darklord/llm-inference-gateway/internal/cache"
 	"github.com/darklord/llm-inference-gateway/internal/config"
 	"github.com/darklord/llm-inference-gateway/internal/gateway"
+	"github.com/darklord/llm-inference-gateway/internal/metrics"
 	"github.com/darklord/llm-inference-gateway/pkg/embeddings"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -50,6 +52,28 @@ func main() {
 
 	// load balancer
 	lb := balancer.New(addrs, cfg.Balancer.EWMAAlpha)
+	metrics.ActiveBackends.Set(float64(lb.HealthyCount()))
+
+	// circuit breaker
+	bm := breaker.NewManager(addrs, breaker.Config{
+		FailureThreshold: cfg.Breaker.FailureThreshold,
+		LatencyThreshold: cfg.Breaker.GetLatencyThreshold(),
+		Timeout:          cfg.Breaker.GetTimeout(),
+		HalfOpenRequests: cfg.Breaker.HalfOpenRequests,
+	}, logger,
+		func(addr string) {
+			// on circuit open: mark backend unhealthy in balancer
+			lb.MarkUnhealthy(addr)
+			metrics.ActiveBackends.Set(float64(lb.HealthyCount()))
+			logger.Warn("circuit opened, backend removed from pool", "addr", addr)
+		},
+		func(addr string) {
+			// on circuit close: restore backend
+			lb.MarkHealthy(addr)
+			metrics.ActiveBackends.Set(float64(lb.HealthyCount()))
+			logger.Info("circuit closed, backend restored", "addr", addr)
+		},
+	)
 
 	// semantic cache
 	var sc *cache.SemanticCache
@@ -63,7 +87,7 @@ func main() {
 		)
 	}
 
-	srv := gateway.NewServer(lb, pool, sc, logger)
+	srv := gateway.NewServer(lb, pool, sc, bm, logger)
 
 	grpcServer := grpc.NewServer()
 	pb.RegisterInferenceServiceServer(grpcServer, srv)

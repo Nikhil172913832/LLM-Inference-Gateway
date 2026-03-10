@@ -12,8 +12,10 @@ import (
 
 	"github.com/darklord/llm-inference-gateway/internal/backend"
 	"github.com/darklord/llm-inference-gateway/internal/balancer"
+	"github.com/darklord/llm-inference-gateway/internal/cache"
 	"github.com/darklord/llm-inference-gateway/internal/config"
 	"github.com/darklord/llm-inference-gateway/internal/gateway"
+	"github.com/darklord/llm-inference-gateway/pkg/embeddings"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
@@ -30,33 +32,43 @@ func main() {
 		os.Exit(1)
 	}
 
-	// collect backend addresses
 	var addrs []string
 	for _, b := range cfg.Backends {
 		addrs = append(addrs, b.Addr)
 	}
 
-	// set up backend pool
+	// backend pool
 	pool := backend.NewPool(addrs, logger)
 	if err := pool.Connect(); err != nil {
 		logger.Error("failed to connect backends", "error", err)
 	}
 	defer pool.Close()
 
-	// start health checks
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go pool.RunHealthChecks(ctx, 5_000_000_000) // 5s
+	go pool.RunHealthChecks(ctx, 5_000_000_000)
 
-	// set up balancer
+	// load balancer
 	lb := balancer.New(addrs, cfg.Balancer.EWMAAlpha)
 
-	srv := gateway.NewServer(lb, pool, logger)
+	// semantic cache
+	var sc *cache.SemanticCache
+	if cfg.Cache.Enabled {
+		embedder := embeddings.NewHashEmbedder(cfg.Cache.EmbeddingDim)
+		sc = cache.New(embedder, cfg.Cache.SimilarityThreshold, cfg.Cache.MaxEntries, cfg.Cache.GetTTL(), logger)
+		go sc.StartEviction(ctx, cfg.Cache.GetTTL()/10)
+		logger.Info("semantic cache enabled",
+			"max_entries", cfg.Cache.MaxEntries,
+			"threshold", cfg.Cache.SimilarityThreshold,
+		)
+	}
+
+	srv := gateway.NewServer(lb, pool, sc, logger)
 
 	grpcServer := grpc.NewServer()
 	pb.RegisterInferenceServiceServer(grpcServer, srv)
 
-	// start metrics server
+	// metrics server
 	go func() {
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", promhttp.Handler())
@@ -67,7 +79,7 @@ func main() {
 		}
 	}()
 
-	// start grpc server
+	// grpc server
 	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Server.GRPCPort))
 	if err != nil {
 		logger.Error("failed to listen", "error", err)
@@ -81,7 +93,6 @@ func main() {
 		}
 	}()
 
-	// graceful shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit

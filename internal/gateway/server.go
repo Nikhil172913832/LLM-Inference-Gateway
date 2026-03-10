@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/darklord/llm-inference-gateway/internal/backend"
+	"github.com/darklord/llm-inference-gateway/internal/cache"
 	"github.com/darklord/llm-inference-gateway/internal/metrics"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
 	"google.golang.org/grpc/codes"
@@ -21,14 +22,16 @@ type Server struct {
 	pb.UnimplementedInferenceServiceServer
 	balancer  BackendPicker
 	pool      *backend.Pool
+	cache     *cache.SemanticCache
 	startTime time.Time
 	logger    *slog.Logger
 }
 
-func NewServer(balancer BackendPicker, pool *backend.Pool, logger *slog.Logger) *Server {
+func NewServer(balancer BackendPicker, pool *backend.Pool, sc *cache.SemanticCache, logger *slog.Logger) *Server {
 	return &Server{
 		balancer:  balancer,
 		pool:      pool,
+		cache:     sc,
 		startTime: time.Now(),
 		logger:    logger,
 	}
@@ -40,6 +43,18 @@ func (s *Server) Infer(ctx context.Context, req *pb.InferRequest) (*pb.InferResp
 	}
 
 	start := time.Now()
+
+	// check cache first
+	if s.cache != nil {
+		if resp, hit := s.cache.Lookup(ctx, req.Prompt); hit {
+			resp.LatencyMs = float32(time.Since(start).Milliseconds())
+			metrics.RequestsTotal.WithLabelValues("ok").Inc()
+			s.logger.Info("served from cache",
+				"latency_ms", time.Since(start).Milliseconds(),
+			)
+			return resp, nil
+		}
+	}
 
 	addr, err := s.balancer.Pick()
 	if err != nil {
@@ -64,6 +79,11 @@ func (s *Server) Infer(ctx context.Context, req *pb.InferRequest) (*pb.InferResp
 
 	latency := time.Since(start)
 	s.balancer.Record(addr, latency)
+
+	// cache the response (async)
+	if s.cache != nil {
+		s.cache.Store(req.Prompt, resp)
+	}
 
 	metrics.RequestDuration.WithLabelValues(addr, "ok").Observe(latency.Seconds())
 	metrics.RequestsTotal.WithLabelValues("ok").Inc()

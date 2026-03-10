@@ -1,0 +1,86 @@
+version: "3.8"
+
+services:
+  gateway:
+    build:
+      context: ../
+      dockerfile: Dockerfile
+    command: ["gateway"]
+    ports:
+      - "50051:50051"
+      - "9090:9090"
+    volumes:
+      - ../config.docker.yaml:/etc/gateway/config.yaml
+    depends_on:
+      - backend-1
+      - backend-2
+      - backend-3
+    networks:
+      - gateway-net
+
+  backend-1:
+    build:
+      context: ../
+      dockerfile: Dockerfile
+    command: ["mockbackend"]
+    environment:
+      - PORT=50052
+      - LATENCY_MS=80
+    ports:
+      - "50052:50052"
+    networks:
+      - gateway-net
+
+  backend-2:
+    build:
+      context: ../
+      dockerfile: Dockerfile
+    command: ["mockbackend"]
+    environment:
+      - PORT=50053
+      - LATENCY_MS=120
+    ports:
+      - "50053:50053"
+    networks:
+      - gateway-net
+
+  backend-3:
+    build:
+      context: ../
+      dockerfile: Dockerfile
+    command: ["mockbackend"]
+    environment:
+      - PORT=50054
+      - LATENCY_MS=200
+    ports:
+      - "50054:50054"
+    networks:
+      - gateway-net
+
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "9091:9090"
+    networks:
+      - gateway-net
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - gateway-net
+
+networks:
+  gateway-net:
+    driver: bridge

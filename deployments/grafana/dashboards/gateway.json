@@ -1,0 +1,111 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "llm-gateway",
+    "title": "LLM Inference Gateway",
+    "timezone": "browser",
+    "refresh": "5s",
+    "time": {
+      "from": "now-15m",
+      "to": "now"
+    },
+    "panels": [
+      {
+        "title": "Request Rate",
+        "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+        "targets": [
+          {
+            "expr": "rate(gateway_requests_total[1m])",
+            "legendFormat": "{{status}}"
+          }
+        ]
+      },
+      {
+        "title": "Request Latency (P99)",
+        "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.99, rate(gateway_request_duration_seconds_bucket[1m]))",
+            "legendFormat": "p99"
+          },
+          {
+            "expr": "histogram_quantile(0.50, rate(gateway_request_duration_seconds_bucket[1m]))",
+            "legendFormat": "p50"
+          }
+        ]
+      },
+      {
+        "title": "Cache Hit Rate",
+        "type": "gauge",
+        "gridPos": { "h": 8, "w": 6, "x": 0, "y": 8 },
+        "targets": [
+          {
+            "expr": "rate(gateway_cache_hits_total[5m]) / (rate(gateway_cache_hits_total[5m]) + rate(gateway_cache_misses_total[5m]))",
+            "legendFormat": "hit rate"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "unit": "percentunit",
+            "max": 1,
+            "thresholds": {
+              "steps": [
+                { "color": "red", "value": 0 },
+                { "color": "yellow", "value": 0.2 },
+                { "color": "green", "value": 0.35 }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "title": "Active Backends",
+        "type": "stat",
+        "gridPos": { "h": 8, "w": 6, "x": 6, "y": 8 },
+        "targets": [
+          {
+            "expr": "gateway_active_backends",
+            "legendFormat": "backends"
+          }
+        ]
+      },
+      {
+        "title": "Circuit Breaker States",
+        "type": "table",
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+        "targets": [
+          {
+            "expr": "gateway_circuit_state",
+            "legendFormat": "{{backend}}",
+            "format": "table",
+            "instant": true
+          }
+        ]
+      },
+      {
+        "title": "Tokens Processed",
+        "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+        "targets": [
+          {
+            "expr": "rate(gateway_tokens_processed_total[1m])",
+            "legendFormat": "tokens/sec"
+          }
+        ]
+      },
+      {
+        "title": "Per-Backend Latency",
+        "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.99, rate(gateway_request_duration_seconds_bucket[1m]))",
+            "legendFormat": "{{backend}} p99"
+          }
+        ]
+      }
+    ]
+  }
+}

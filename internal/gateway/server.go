@@ -5,8 +5,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/darklord/llm-inference-gateway/internal/backend"
+	"github.com/darklord/llm-inference-gateway/internal/metrics"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -19,13 +20,15 @@ type BackendPicker interface {
 type Server struct {
 	pb.UnimplementedInferenceServiceServer
 	balancer  BackendPicker
+	pool      *backend.Pool
 	startTime time.Time
 	logger    *slog.Logger
 }
 
-func NewServer(balancer BackendPicker, logger *slog.Logger) *Server {
+func NewServer(balancer BackendPicker, pool *backend.Pool, logger *slog.Logger) *Server {
 	return &Server{
 		balancer:  balancer,
+		pool:      pool,
 		startTime: time.Now(),
 		logger:    logger,
 	}
@@ -38,30 +41,33 @@ func (s *Server) Infer(ctx context.Context, req *pb.InferRequest) (*pb.InferResp
 
 	start := time.Now()
 
-	// pick a backend
 	addr, err := s.balancer.Pick()
 	if err != nil {
 		s.logger.Error("no backends available", "error", err)
+		metrics.RequestsTotal.WithLabelValues("unavailable").Inc()
 		return nil, status.Error(codes.Unavailable, "no healthy backends")
 	}
 
-	// dial the backend and forward
-	conn, err := grpc.Dial(addr, grpc.WithInsecure())
+	client, err := s.pool.GetClient(addr)
 	if err != nil {
-		s.logger.Error("failed to connect to backend", "addr", addr, "error", err)
+		s.logger.Error("failed to get client", "addr", addr, "error", err)
+		metrics.RequestsTotal.WithLabelValues("error").Inc()
 		return nil, status.Error(codes.Internal, "backend connection failed")
 	}
-	defer conn.Close()
 
-	client := pb.NewInferenceServiceClient(conn)
 	resp, err := client.Infer(ctx, req)
 	if err != nil {
 		s.logger.Error("backend inference failed", "addr", addr, "error", err)
+		metrics.RequestsTotal.WithLabelValues("error").Inc()
 		return nil, status.Error(codes.Internal, "inference failed")
 	}
 
 	latency := time.Since(start)
 	s.balancer.Record(addr, latency)
+
+	metrics.RequestDuration.WithLabelValues(addr, "ok").Observe(latency.Seconds())
+	metrics.RequestsTotal.WithLabelValues("ok").Inc()
+	metrics.TokensProcessed.Add(float64(resp.TokensUsed))
 
 	resp.LatencyMs = float32(latency.Milliseconds())
 	s.logger.Info("request served",
@@ -83,14 +89,12 @@ func (s *Server) InferStream(req *pb.InferRequest, stream pb.InferenceService_In
 		return status.Error(codes.Unavailable, "no healthy backends")
 	}
 
-	conn, err := grpc.Dial(addr, grpc.WithInsecure())
+	client, err := s.pool.GetClient(addr)
 	if err != nil {
 		return status.Error(codes.Internal, "backend connection failed")
 	}
-	defer conn.Close()
 
 	start := time.Now()
-	client := pb.NewInferenceServiceClient(conn)
 	backendStream, err := client.InferStream(stream.Context(), req)
 	if err != nil {
 		return status.Error(codes.Internal, "backend stream failed")

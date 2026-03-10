@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -8,31 +9,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
+	"github.com/darklord/llm-inference-gateway/internal/backend"
+	"github.com/darklord/llm-inference-gateway/internal/balancer"
 	"github.com/darklord/llm-inference-gateway/internal/config"
 	"github.com/darklord/llm-inference-gateway/internal/gateway"
 	pb "github.com/darklord/llm-inference-gateway/proto/gateway/v1"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 )
-
-// stubBalancer is a placeholder until we build the real one
-type stubBalancer struct {
-	addrs []string
-	idx   int
-}
-
-func (b *stubBalancer) Pick() (string, error) {
-	if len(b.addrs) == 0 {
-		return "", fmt.Errorf("no backends configured")
-	}
-	addr := b.addrs[b.idx%len(b.addrs)]
-	b.idx++
-	return addr, nil
-}
-
-func (b *stubBalancer) Record(addr string, latency time.Duration) {}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
@@ -51,8 +36,22 @@ func main() {
 		addrs = append(addrs, b.Addr)
 	}
 
-	balancer := &stubBalancer{addrs: addrs}
-	srv := gateway.NewServer(balancer, logger)
+	// set up backend pool
+	pool := backend.NewPool(addrs, logger)
+	if err := pool.Connect(); err != nil {
+		logger.Error("failed to connect backends", "error", err)
+	}
+	defer pool.Close()
+
+	// start health checks
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go pool.RunHealthChecks(ctx, 5_000_000_000) // 5s
+
+	// set up balancer
+	lb := balancer.New(addrs, cfg.Balancer.EWMAAlpha)
+
+	srv := gateway.NewServer(lb, pool, logger)
 
 	grpcServer := grpc.NewServer()
 	pb.RegisterInferenceServiceServer(grpcServer, srv)
@@ -88,6 +87,7 @@ func main() {
 	<-quit
 
 	logger.Info("shutting down...")
+	cancel()
 	grpcServer.GracefulStop()
 	logger.Info("server stopped")
 }
